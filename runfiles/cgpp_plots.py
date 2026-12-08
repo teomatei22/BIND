@@ -18,20 +18,25 @@ from primat import cgpp
 from primat.cgpp.particles import initial as ini
 from primat.cgpp.particles.modes import evolve_modes
 
-M_CMP = 0.001
-# Each run reports the field value selected by the 60 e-fold search.
+M_CMP = 0.01
 RUNS = [
     ("model1", cgpp.QuarticLinear(lam=1e-16, C1=0.2), cgpp.ParticleSpec(mass=M_CMP)),
     ("model2", cgpp.QuarticCubic(lam=1e-14, C2=1e8), cgpp.ParticleSpec(mass=M_CMP)),
-    ("model3", cgpp.AlphaLinear(V0=1e-15 * cgpp.Mpl ** 4, alpha=10.0, C1=0.01),
+    ("model3", cgpp.StarobinskyLinear(M=cgpp.Mpl * (4.0 / 3.0 * 1e-15) ** 0.5,
+                                       C1=0.01),
      cgpp.ParticleSpec(mass=M_CMP)),
 ]
 
 OUT = Path(__file__).resolve().parent / "cgpp_plots"
+X_A = r"$a/a_i$"
 X = r"$-N$"
 CLOSE = (6.0, 8.0)
 CLOSE_CYCLES = 30
 T0 = time.perf_counter()
+
+
+def a_over_ai(tau, a_i):
+    return np.exp(np.asarray(tau, float)) / float(a_i)
 
 
 def tex(x, nd=2):
@@ -39,7 +44,6 @@ def tex(x, nd=2):
     ax = abs(x)
     if ax == 0:
         return "0"
-    # plain decimals for O(0.01)–O(100)
     if 1e-2 - 1e-12 <= ax < 100:
         s = f"{x:.{nd}f}".rstrip("0").rstrip(".")
         return s
@@ -57,7 +61,8 @@ def pars(model, m_MeV=None, phi_i=None):
     if phi_i is not None:
         sign = "+" if phi_i >= 0 else "-"
         lines.append(rf"$\phi_i={sign}{tex(abs(phi_i) / cgpp.Mpl)}\,M_{{\rm Pl}}$")
-    labels = {"lam": r"\lambda", "C1": "C_1", "C2": "C_2", "alpha": r"\alpha", "V0": "V_0"}
+    labels = {"lam": r"\lambda", "C1": "C_1", "C2": "C_2", "alpha": r"\alpha",
+              "V0": "V_0", "M": "M"}
     for name, value in getattr(model, "__dict__", {}).items():
         if (name in {"phi_i", "tau_exit", "tau_rd", "H_unit", "Mpl", "has_inflation"}
                 or name.startswith("_")):
@@ -67,6 +72,8 @@ def pars(model, m_MeV=None, phi_i=None):
         label = labels.get(name, rf"\mathrm{{{name}}}")
         if name == "V0":
             lines.append(rf"${label}={tex(value / cgpp.Mpl ** 4)}\,M_{{\rm Pl}}^4$")
+        elif name == "M":
+            lines.append(rf"${label}={tex(value / cgpp.Mpl)}\,M_{{\rm Pl}}$")
         else:
             lines.append(rf"${label}={tex(value)}$")
     return "\n".join(lines)
@@ -98,6 +105,11 @@ def lower_legend(leg, fig, pts=-2.0):
 
 def exit_line(ax):
     ax.axvline(0.0, color="0.35", ls=":", lw=1.4)
+
+
+def exit_line_a(ax, a_i):
+    # a_exit = 1 in H_exit units → a/a_i = 1/a_i
+    ax.axvline(1.0 / float(a_i), color="0.35", ls=":", lw=1.4)
 
 
 def on_curve(ax, x, y, text, i=None):
@@ -187,6 +199,8 @@ def main(runs=None, pipeline=None):
             log_step(f"{label}: phi_i/Mpl={out['phi_i'] / cgpp.Mpl:.3f}, "
                      f"V_i^(1/4)/Mpl={V_scale:.3e}")
         tau = geo.tau
+        a_i = float(relic.a_i)
+        H_i = float(geo.H_eps(math.log(a_i))[0])
         last_freeze = max(float(np.max(sp.diagnostics[f"tau_freeze_{pol}"])) for pol in cgpp.POLS)
         view_end = min(float(geo.tau_final), max(last_freeze, geo.tau_rd or 0.0) + 1.0)
         view = tau <= view_end
@@ -215,9 +229,10 @@ def main(runs=None, pipeline=None):
 
             fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
             adda = geo.curvature(tau_view)
-            (ax.semilogy if np.all(adda > 0) else ax.plot)(tau_view, adda)
-            exit_line(ax)
-            ax.set_xlabel(X)
+            (ax.semilogy if np.all(adda > 0) else ax.plot)(a_over_ai(tau_view, a_i), adda)
+            ax.set_xscale("log")
+            exit_line_a(ax, a_i)
+            ax.set_xlabel(X_A)
             ax.set_ylabel(r"$a''/a$")
             params_box(ax, title)
             save(fig, folder, "adda.png")
@@ -225,18 +240,21 @@ def main(runs=None, pipeline=None):
             fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
             floor = float(num["injection_tol"]) * 1e-3
             sel = view & (inj > floor) & (Gphidot2 > 0)
-            ax.semilogy(tau[sel], inj[sel], color="C0")
-            on_curve(ax, tau[sel], inj[sel], r"$\dfrac{d\ln(s_R a^3)}{d\ln a}$", 0)
+            x_entropy = np.exp(tau[sel]) / (a_i * H_i)
+            ax.semilogy(x_entropy, inj[sel], color="C0")
             ax2 = ax.twinx()
-            ax2.semilogy(tau[sel], Gphidot2[sel], color="C1")
-            on_curve(ax2, tau[sel], Gphidot2[sel], r"$\Gamma\dot\phi^2$", 1)
+            ax2.semilogy(x_entropy, Gphidot2[sel], color="C1")
             ax.axhline(float(num["injection_tol"]), color="0.4", ls=":", lw=1.0)
             ax.text(0.99, float(num["injection_tol"]), r"$10^{-3}$", transform=ax.get_yaxis_transform(),
                     ha="right", va="bottom", fontsize=11, color="0.3")
-            exit_line(ax)
-            ax.set_xlabel(X)
-            ax.set_ylabel(r"$\dfrac{d\ln(s_R a^3)}{d\ln a}$")
-            ax2.set_ylabel(r"$\Gamma\dot\phi^2$")
+            ax.axvline(1.0 / (a_i * H_i), color="0.35", ls=":", lw=1.4)
+            ax.set_xlabel(r"$a/(a_i H_i)$")
+            ax.set_ylabel(r"$\dfrac{d\ln(s_R a^3)}{d\ln a}$", color="C0")
+            ax.tick_params(axis="y", colors="C0")
+            ax.spines["left"].set_color("C0")
+            ax2.set_ylabel(r"$\Gamma\dot\phi^2$", color="C1")
+            ax2.tick_params(axis="y", colors="C1")
+            ax2.spines["right"].set_color("C1")
             params_box(ax, title, loc="lower left")
             save(fig, folder, "entropy.png")
 
@@ -256,7 +274,7 @@ def main(runs=None, pipeline=None):
         kcol = KCOL
         ktag = KTAG if k_star is not None else (r"low $k$", r"middle $k$", r"high $k$")
         Hline, eline, exline = geo.eval(geo.tau)
-        vac, adtol = float(num["vacuum_tol"]), float(num["adiabatic_tol"])
+        inout_tol = float(num["inout_tol"])
         # exit and first re-entry of k_m through aH; mass crossings
         aH = np.exp(geo.tau) * geo.H
         d = aH - k_m
@@ -281,9 +299,10 @@ def main(runs=None, pipeline=None):
                         out_epochs.append(float(tau_ad) + 1.0)
             tau_stop = min(float(geo.tau_final), max(out_epochs, default=float(geo.tau_final)))
             shown = geo.tau <= tau_stop
-            fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
-            peak, first = adtol, tau_stop
-            floor = vac / 30.0
+            tau_shown = geo.tau[shown]
+            fig, ax = plt.subplots(figsize=(8, 5), layout="constrained")
+            peak, first = inout_tol, tau_stop
+            floor = inout_tol / 30.0
             for i, kk in enumerate(ks):
                 A = ini.adiabaticity(dp, pol, float(kk), geo.tau, Hline, eline, exline)
                 A = np.where(np.isfinite(A) & (A > 0), A, np.nan)[shown]
@@ -291,21 +310,17 @@ def main(runs=None, pipeline=None):
                 if np.any(vis):
                     first = min(first, float(geo.tau[shown][np.flatnonzero(vis)[0]]))
                     peak = max(peak, float(np.nanmax(A)))
-                ax.semilogy(geo.tau[shown], A, color=kcol[i], lw=2.2 if ktag[i] == r"$k=k_m$" else 1.3, label=ktag[i])
-            ax.axhline(vac, color="0.35", ls=":", lw=1.1)
-            ax.axhline(adtol, color="0.35", ls="--", lw=1.1)
-            ax.text(0.99, vac, "vacuum", transform=ax.get_yaxis_transform(),
-                    ha="right", va="bottom", fontsize=11, color="0.3")
-            ax.text(0.99, adtol, "freeze", transform=ax.get_yaxis_transform(),
-                    ha="right", va="bottom", fontsize=11, color="0.3")
+                ax.semilogy(tau_shown, A, color=kcol[i],
+                            lw=2.2 if ktag[i] == r"$k=k_m$" else 1.3, label=ktag[i])
             lo_ad = max(float(geo.tau_start), first - 2.0)
             ax.set_xlim(lo_ad, tau_stop)
             ax.set_ylim(floor, peak * 5.0)
             exit_line(ax)
-            annotate_marks(ax, [mk for mk in ref_marks if mk[0] is not None and lo_ad <= mk[0] <= tau_stop])
+            x_lo, x_hi = ax.get_xlim()
+            annotate_marks(ax, [mk for mk in ref_marks if mk[0] is not None and x_lo <= mk[0] <= x_hi])
             ax.set_xlabel(X)
             ax.set_ylabel(r"$\mathcal{A}_{\rm ad}$")
-            leg = ax.legend(title=title, loc="upper left", bbox_to_anchor=(1.02, 1.0), borderaxespad=0.0)
+            leg = ax.legend(title=title, loc="upper right", framealpha=0.9)
             lower_legend(leg, fig, -2.0)
             save(fig, folder, f"A_ad_{pol}.png")
     
@@ -391,16 +406,16 @@ def main(runs=None, pipeline=None):
                     continue
                 c = kcol[cv["i"]]
                 ax.semilogy(cv["tau"], cv["amp"], color=c, label=ktag[cv["i"]])
-                axc.semilogy(cv["tau"], cv["amp"], color=c, label=ktag[cv["i"]])
+                axc.semilogy(a_over_ai(cv["tau"], a_i), cv["amp"], color=c, label=ktag[cv["i"]])
                 axw.plot(cv["tw"], cv["w2"], color=c, label=ktag[cv["i"]])
             axw.set_yscale("symlog", linthresh=1e-2)
             mid = next((cv for cv in curves if cv["pol"] == pol and abs(cv["k"] - k_m) <= 1e-8 * k_m), None)
             marks = list(ref_marks)
             if mid is not None:
                 if mid["aH"] is not None:
-                    marks.append((mid["aH"], r"$k{=}aH$", "--", "red", "center"))
+                    marks.append((float(mid["aH"]), r"$k{=}aH$", "--", "red", "center"))
                 if mid["tau_ad"] is not None:
-                    marks.append((mid["tau_ad"], r"$A_{\rm ad}\ll 1$", "-.", "0.25", "right"))
+                    marks.append((float(mid["tau_ad"]), r"$A_{\rm ad}\ll 1$", "-.", "0.25", "right"))
             # unique marks by epoch
             seen = set()
             uniq = []
@@ -411,14 +426,24 @@ def main(runs=None, pipeline=None):
                 seen.add(key)
                 uniq.append(mk)
             marks = uniq
+            marks_a = [
+                (None if mk[0] is None else float(a_over_ai(mk[0], a_i)),
+                 mk[1], mk[2], mk[3], mk[4])
+                for mk in marks
+            ]
             lo, hi = close_windows[pol]
-            axc.set_xlim(lo, hi)
-            marks_c = [mk for mk in marks if mk[0] is not None and lo <= mk[0] <= hi]
-            for axes, figp, mk in ((ax, fig, marks), (axw, fig2, marks), (axc, figc, marks_c)):
+            x_lo, x_hi = float(a_over_ai(lo, a_i)), float(a_over_ai(hi, a_i))
+            axc.set_xlim(x_lo, x_hi)
+            marks_c = [mk for mk in marks_a if mk[0] is not None and x_lo <= mk[0] <= x_hi]
+            for axes, figp, mk in ((ax, fig, marks), (axw, fig2, marks)):
                 exit_line(axes)
                 annotate_marks(axes, mk)
                 axes.set_xlabel(X)
                 left_legend(axes, figp)
+            exit_line_a(axc, a_i)
+            annotate_marks(axc, marks_c)
+            axc.set_xlabel(X_A)
+            left_legend(axc, figc)
             ax.set_ylabel(Alab[pol])
             axc.set_ylabel(Alab[pol])
             axw.set_ylabel(wlab[pol])
@@ -426,7 +451,6 @@ def main(runs=None, pipeline=None):
             save(fig2, folder, f"omega_{pol}.png")
             save(figc, folder, f"close_A_{pol}.png")
 
-    
         fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
         ax.loglog(sp.k, sp.f_T, label=r"$f_T(k)$")
         ax.loglog(sp.k, sp.f_L, label=r"$f_L(k)$")
@@ -435,43 +459,50 @@ def main(runs=None, pipeline=None):
         leg = ax.legend(title=title)
         lower_legend(leg, fig, -2.0)
         save(fig, folder, "occupation.png")
-    
-        # restored fluid / spectrum figures from final relic
+
+        # fluid / spectrum figures from final relic
         a_rel = relic.a_i / relic.tau
+        tau_rel = np.log(a_rel)
+        x_density = a_rel / a_i
         fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
-        relic_view = np.log(a_rel) <= view_end
-        ax.loglog(a_rel[relic_view], relic.rho_X[relic_view], label=r"$\rho_X$")
-        ax.loglog(a_rel[relic_view], relic.P_X[relic_view], label=r"$P_X$")
-        ax.set_xlabel(r"$a$")
-        ax.set_ylabel(r"$\rho,\ P$")
+        relic_view = tau_rel <= view_end
+        ax.loglog(x_density[relic_view], relic.rho_X[relic_view],
+                  label=r"$\rho_{\tilde{\gamma}}$")
+        ax.loglog(x_density[relic_view], relic.P_X[relic_view],
+                  label=r"$P_{\tilde{\gamma}}$")
+        ax.set_xlabel(X_A)
+        ax.set_ylabel(r"$\rho_{\tilde{\gamma}},\ P_{\tilde{\gamma}}$")
         leg = ax.legend(title=title)
         lower_legend(leg, fig, -2.0)
         save(fig, folder, "densities.png")
-    
+
         fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
-        ax.semilogx(a_rel[relic_view], relic.w_X[relic_view])
-        ax.set_xlabel(r"$a$")
-        ax.set_ylabel(r"$w_X$")
+        ax.plot(tau_rel[relic_view], relic.w_X[relic_view])
+        ax.set_xlabel(X)
+        ax.set_ylabel(r"$w_{\tilde{\gamma}}$")
         params_box(ax, title)
         save(fig, folder, "eos.png")
-    
+
+        # Accumulate a^3 n through each momentum at a_i.
+        n_spec = sp.k ** 3 * (2 * sp.f_T + sp.f_L) / (2 * np.pi ** 2)
+        cumulative = np.r_[0.0, np.cumsum(
+            0.5 * (n_spec[1:] + n_spec[:-1]) * np.diff(np.log(sp.k)))]
         fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
-        n_com = relic.n_X * a_rel ** 3
-        ax.semilogx(a_rel, n_com / n_com[0])
-        ax.set_xlabel(r"$a$")
-        ax.set_ylabel(r"$a^3 n_X/(a_i^3 n_i)$")
-        ax.set_ylim(0.99, 1.01)
+        ax.plot(sp.k / (a_i * H_i), cumulative / (a_i ** 3 * H_i ** 3))
+        ax.set_xscale("log")
+        ax.set_xlabel(r"$k/(a_i H_i)$")
+        ax.set_ylabel(r"$a^3 n_{\tilde{\gamma}}/(a^3 H^3)$")
         params_box(ax, title)
         save(fig, folder, "comoving_n.png")
-    
+
+        # Spectrum per logarithmic k interval.
         fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
-        wtot = 2 * sp.f_T + sp.f_L
-        ax.loglog(sp.k, sp.k ** 3 * wtot / (2 * np.pi ** 2))
+        ax.loglog(sp.k, n_spec)
         ax.set_xlabel(r"$k$")
         ax.set_ylabel(r"$k^3(2f_T+f_L)/2\pi^2$")
         params_box(ax, title)
         save(fig, folder, "spectra.png")
-    
+
         if hasattr(bg, "entropy_density"):
             a = a_rel
             entropy_history = np.asarray(bg.entropy_density, float)
@@ -483,17 +514,17 @@ def main(runs=None, pipeline=None):
             p = int(math.floor(math.log10(Ymid))) if Ymid > 0 else 0
             scale = 10.0 ** (-p)
             fig, ax = plt.subplots(figsize=(7, 4.5), layout="constrained")
-            xY = np.log(a)
+            xY = a / a_i
             yY = Y * scale
-            ax.plot(xY, yY, color="C0", label=r"$Y=n/s_R$")
+            ax.plot(xY, yY, color="C0", label=r"$Y=n_{\tilde{\gamma}}/s_R$")
             ax.ticklabel_format(axis="y", useOffset=False)
-            pad = 0.03 * max(float(xY[-1] - xY[0]), 1e-12)
-            ax.set_xlim(float(xY[0]) - pad, float(xY[-1]) + pad)
+            ax.set_xscale("log")
+            ax.set_xlim(float(xY[0]), float(xY[-1]))
             midy = float(np.median(yY))
             half = max(0.01 * abs(midy), float(np.max(yY) - np.min(yY)) / 2.0)
             ax.set_ylim(midy - half, midy + half)
-            exit_line(ax)
-            ax.set_xlabel(X)
+            exit_line_a(ax, a_i)
+            ax.set_xlabel(X_A)
             ax.set_ylabel(rf"$Y\times 10^{{{-p}}}$")
             ax.text(0.98, 0.05, rf"$Y/Y_i={tex(float(Y[-1] / Y[0]))}$", transform=ax.transAxes,
                     ha="right", va="bottom", fontsize=12)
