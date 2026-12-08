@@ -148,11 +148,10 @@ class WarmSolver:
         return dict(phi=state["phi"], phi_dot=state["phi_dot"], T=state["T"])
 
     def find_phi_i(self, ready=None) -> float:
-        """smallest positive start with inflation in [n_efolds_min, n_efolds_max]"""
-        n_min = float(self.num["n_efolds_min"])
-        n_max = float(self.num["n_efolds_max"])
+        """smallest positive start"""
+        target = float(self.num["n_efolds"])
         samples = []
-        for r in np.geomspace(1e-6, 10, 2400):
+        for r in np.geomspace(1e-6, 10, 1200):
             phi = float(r * MPL)
             with np.errstate(over="ignore", invalid="ignore"):
                 try:
@@ -184,13 +183,10 @@ class WarmSolver:
             geo = geo.in_H_exit_units()
             return -geo.tau_start, geo
 
-        def in_window(duration):
-            return n_min <= duration <= n_max
-
         upper = max(MPL, 2.0 * phi_exit)
         for _ in range(32):
             max_duration, max_geo = trajectory(upper)
-            if max_duration >= n_min:
+            if max_duration >= target:
                 break
             upper *= 2.0
         else:
@@ -202,7 +198,7 @@ class WarmSolver:
         for _ in range(22):
             middle = float(np.sqrt(lower * upper))
             duration, geo = trajectory(middle)
-            if duration >= n_min:
+            if duration >= target:
                 upper, upper_geo = middle, geo
             else:
                 lower = middle
@@ -210,22 +206,17 @@ class WarmSolver:
             if float(self.spec.V(upper)) ** 0.25 >= MPL:
                 raise Error("phi_i super plankian")
             raise Error("no exit in tau_max")
-        duration0 = -upper_geo.tau_start
-        if duration0 > n_max:
-            raise Error(f"shortest start exceeds n_efolds_max={n_max:g}")
         if ready is None or ready(upper_geo):
             return upper
 
+        # vacuum readiness may need a longer start
         lower = upper
         highest, highest_geo = bracket_high, bracket_geo
         if highest_geo is not None and not ready(highest_geo):
             for _ in range(32):
                 highest *= 2.0
-                duration, highest_geo = trajectory(highest)
+                _, highest_geo = trajectory(highest)
                 if highest_geo is None or ready(highest_geo):
-                    if highest_geo is not None and duration > n_max:
-                        raise Error(
-                            f"vacuum start needs N={duration:.3g} > n_efolds_max={n_max:g}")
                     break
             else:
                 raise Error("no phi_i > 0 gives vacuum start")
@@ -245,15 +236,10 @@ class WarmSolver:
             if float(self.spec.V(highest)) ** 0.25 >= MPL:
                 raise Error("phi_i super plankian")
             raise Error("no phi_i > 0 gives vacuum start")
-        duration_hi = -highest_geo.tau_start
-        if not in_window(duration_hi):
-            raise Error(
-                f"vacuum start N={duration_hi:.3g} outside "
-                f"[{n_min:g}, {n_max:g}]")
         for _ in range(14):
             middle = float(np.sqrt(lower * highest))
-            duration, geo = trajectory(middle)
-            if geo is not None and ready(geo) and duration >= n_min:
+            _, geo = trajectory(middle)
+            if geo is not None and ready(geo):
                 highest = middle
             else:
                 lower = middle

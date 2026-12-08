@@ -230,7 +230,7 @@ def spectrum(geometry: Geometry, part, opts: dict | None = None, *, cache: dict 
     cache_key = getattr(dp, "cache_key", None)
     key = None
     if cache is not None and callable(cache_key):
-        mode_keys = ("mode_rtol", "mode_atol", "vacuum_tol", "adiabatic_tol",
+        mode_keys = ("mode_rtol", "mode_atol", "inout_tol",
                      "plateau_samples", "plateau_atol", "plateau_rtol")
         key = ("spectrum", geometry.hash, type(dp), cache_key(), digest(k),
                tuple(num[name] for name in mode_keys))

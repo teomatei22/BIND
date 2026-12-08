@@ -23,7 +23,7 @@ def start(dp, pol: str, k: float, geometry: Geometry,
     custom = getattr(dp, "vacuum_start", None)
     if callable(custom):
         return custom(pol, k, geometry, num)
-    vac = float(num["vacuum_tol"])
+    tol = float(num["inout_tol"])
     g = geometry
     tau = g.tau[g.tau <= g.tau_exit] if g.has_inflation else g.tau
     H, eps, eps_tau = g.eval(tau)
@@ -33,8 +33,8 @@ def start(dp, pol: str, k: float, geometry: Geometry,
     omega2, omega2_tau = dp.omega2(pol, k, tau, H, eps, eps_tau)
     with np.errstate(invalid="ignore", divide="ignore"):
         A_ad = adiabaticity(dp, pol, k, tau, H, eps, eps_tau)
-        ok = ((A_ad <= vac) & ((aH / k) ** 2 <= vac) & ((am / k) ** 2 <= vac)
-              & (np.abs(omega2 / (k * k) - 1.0) <= vac))
+        ok = ((A_ad <= tol) & ((aH / k) ** 2 <= tol) & ((am / k) ** 2 <= tol)
+              & (np.abs(omega2 / (k * k) - 1.0) <= tol))
     if not ok[0]:
         return None, "unresolved_start"
     bad = np.flatnonzero(~ok)
@@ -65,7 +65,7 @@ def find_out(dp, pol: str, k: float, geometry: Geometry, tau0: float, opts: dict
     custom = getattr(dp, "adiabatic_out", None)
     if callable(custom):
         return custom(pol, k, geometry, tau0, num)
-    tol = float(num["adiabatic_tol"])
+    tol = float(num["inout_tol"])
     g = geometry
     H, eps, eps_tau = g.eval(g.tau)
     A_ad = adiabaticity(dp, pol, k, g.tau, H, eps, eps_tau)

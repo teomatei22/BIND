@@ -47,21 +47,43 @@ class QuarticCubic:
 
 
 @dataclass(frozen=True)
-class AlphaLinear:
-    V0: float
-    alpha: float
+class StarobinskyCubic:
+    M: float
+    C2: float
+    phi_i: float | None = None
+    singular_at_zero: ClassVar[bool] = True
+
+    def V(self, phi):
+        x = np.sqrt(2.0 / 3.0) * np.asarray(phi) / Mpl
+        return 0.75 * self.M ** 2 * Mpl ** 2 * (1.0 - np.exp(-x)) ** 2
+
+    def dV(self, phi):
+        kappa = np.sqrt(2.0 / 3.0) / Mpl
+        e = np.exp(-kappa * np.asarray(phi))
+        return 1.5 * self.M ** 2 * Mpl ** 2 * (1.0 - e) * kappa * e
+
+    def Gamma(self, phi, T):
+        phi = np.asarray(phi)
+        if np.any(phi == 0):
+            raise Error("Gamma at phi=0")
+        return self.C2 * np.asarray(T) ** 3 / phi ** 2
+
+
+@dataclass(frozen=True)
+class StarobinskyLinear:
+    M: float
     C1: float
     phi_i: float | None = None
     singular_at_zero: ClassVar[bool] = False
 
     def V(self, phi):
-        x = np.sqrt(2.0 / (3.0 * self.alpha)) * np.asarray(phi) / Mpl
-        return self.V0 * (1.0 - np.exp(-x)) ** 2
+        x = np.sqrt(2.0 / 3.0) * np.asarray(phi) / Mpl
+        return 0.75 * self.M ** 2 * Mpl ** 2 * (1.0 - np.exp(-x)) ** 2
 
     def dV(self, phi):
-        kappa = np.sqrt(2.0 / (3.0 * self.alpha)) / Mpl
+        kappa = np.sqrt(2.0 / 3.0) / Mpl
         e = np.exp(-kappa * np.asarray(phi))
-        return 2.0 * self.V0 * (1.0 - e) * kappa * e
+        return 1.5 * self.M ** 2 * Mpl ** 2 * (1.0 - e) * kappa * e
 
     def Gamma(self, phi, T):
         return self.C1 * np.asarray(T)
