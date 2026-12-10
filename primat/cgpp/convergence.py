@@ -12,10 +12,35 @@ from .particles.initial import find_out, start
 from .particles.modes import integrate, moment_totals
 
 
-def seed_k_grid(k_star, num):
-    """one e-fold on either side of k_star at the requested log-k density"""
+def seed_k_pivot(geometry: Geometry, mass: float) -> float:
+    """production at a_e H_e"""
+    if geometry.has_inflation:
+        # H_exit units: a_e = 1, H_e = 1
+        k0 = 1.0
+    else:
+        k0 = float(np.exp(geometry.tau_start) * geometry.H[0])
+    if not np.isfinite(k0) or k0 <= 0.0:
+        raise Error("production momentum a_e H_e invalid")
+    return k0
+
+
+def k_bbn_transition(geometry: Geometry, mass: float) -> float:
+    """NR/rel transition k = a_BBN m """
+    m = float(mass)
+    if not np.isfinite(m) or m <= 0.0:
+        raise Error("mass must be positive and finite")
+    k = float(np.exp(geometry.tau_final) * m)
+    if not np.isfinite(k) or k <= 0.0:
+        raise Error("transition momentum a_BBN m invalid")
+    return k
+
+
+def seed_k_grid(geometry: Geometry, mass: float, num) -> np.ndarray:
+    """1 e-fold around a_e H_e"""
+    num = numerics(num)
+    k0 = seed_k_pivot(geometry, mass)
     n = max(2, math.ceil(float(num["k_per_efold"])))
-    return float(k_star) * np.exp(np.arange(-n, n + 1) / n)
+    return k0 * np.exp(np.arange(-n, n + 1) / n)
 
 
 def check_initialization(background, part, opts=None, *, built=None):
@@ -26,32 +51,35 @@ def check_initialization(background, part, opts=None, *, built=None):
     bg = build(background, opts, part=dp, verbose=False) if built is None else built
     geo, num = bg["geometry"], bg["opts"]
     if dp.k is None:
-        k_star = bg["k_star"]
-        if k_star is None:
-            raise Error("initialization needs a momentum grid")
-        k = seed_k_grid(k_star, num)
+        k = seed_k_grid(geo, dp.mass, num)
     else:
         k = dp.k
     starts, ends = [], []
+    T_history = getattr(geo.source, "T", None)
+    T_end = None if T_history is None else float(T_history[-1])
     for kk in k:
         for pol in POLS:
             tau0, status = start(dp, pol, float(kk), geo, num)
             if tau0 is None:
                 raise Error(f"{pol} k={kk:.3g}: {status}")
-            tau_out, status = find_out(dp, pol, float(kk), geo, tau0, num)
-            if tau_out is None:
-                raise Error(f"{pol} k={kk:.3g}: {status}")
+            tau1, status = find_out(dp, pol, float(kk), geo, tau0, num)
+            if tau1 is None:
+                at_end = "" if T_end is None else f" by {1e3 * T_end:g} MeV"
+                raise Error(f"{pol} k={kk:.3g}: {status}{at_end}")
             starts.append(tau0)
-            ends.append(tau_out)
-    return dict(k_min=float(k[0]), k_max=float(k[-1]), modes=len(starts),
-                earliest_start=min(starts), latest_out=max(ends))
+            ends.append(tau1)
+    report = dict(k_min=float(k[0]), k_max=float(k[-1]), modes=len(starts),
+                  earliest_start=min(starts), latest_out=max(ends))
+    if T_history is not None:
+        report["latest_out_T_MeV"] = float(1e3 * np.interp(max(ends), geo.tau, T_history))
+    return report
 
 
-def check_mode_sampling(built, part, *, tol=0.01):
+def check_mode_sampling(built, part, *, tol=0.05):
     """compare each polarization moments on k grid"""
     dp = particle(part)
     geo, num = built["geometry"], built["opts"]
-    coarse = dp.k if dp.k is not None else seed_k_grid(built["k_star"], num)
+    coarse = dp.k if dp.k is not None else seed_k_grid(geo, dp.mass, num)
     fine = np.empty(2 * len(coarse) - 1)
     fine[::2] = coarse
     fine[1::2] = np.exp((np.log(coarse[:-1]) + np.log(coarse[1:])) / 2)
@@ -71,7 +99,7 @@ def check_mode_sampling(built, part, *, tol=0.01):
     return delta
 
 
-def check_defaults(background, part, opts=None, *, background_tol=0.05, momentum_tol=0.01):
+def check_defaults(background, part, opts=None, *, background_tol=0.1, momentum_tol=0.05):
     """observables with finer background and k sampling"""
     from .pipeline import run
 

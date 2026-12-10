@@ -5,6 +5,8 @@ import numpy as np
 
 from ..geo import Geometry
 from ..config import numerics
+
+
 def adiabaticity(dp, pol, k, tau, H, eps, eps_tau):
     custom = getattr(dp, "adiabaticity", None)
     if callable(custom):
@@ -18,7 +20,7 @@ def adiabaticity(dp, pol, k, tau, H, eps, eps_tau):
 
 def start(dp, pol: str, k: float, geometry: Geometry,
           opts: dict | None = None):
-    """latest Bunch-Davies start"""
+    """latest Bunch-Davies start, adiabatic + subhorizon"""
     num = numerics(opts)
     custom = getattr(dp, "vacuum_start", None)
     if callable(custom):
@@ -27,14 +29,11 @@ def start(dp, pol: str, k: float, geometry: Geometry,
     g = geometry
     tau = g.tau[g.tau <= g.tau_exit] if g.has_inflation else g.tau
     H, eps, eps_tau = g.eval(tau)
-    a = np.exp(tau)
-    aH = a * H
-    am = a * float(dp.mass)
-    omega2, omega2_tau = dp.omega2(pol, k, tau, H, eps, eps_tau)
+    aH = np.exp(tau) * H
+    omega2, _ = dp.omega2(pol, k, tau, H, eps, eps_tau)
     with np.errstate(invalid="ignore", divide="ignore"):
         A_ad = adiabaticity(dp, pol, k, tau, H, eps, eps_tau)
-        ok = ((A_ad <= tol) & ((aH / k) ** 2 <= tol) & ((am / k) ** 2 <= tol)
-              & (np.abs(omega2 / (k * k) - 1.0) <= tol))
+        ok = ((A_ad <= tol) & ((aH / k) ** 2 <= tol) & (np.abs(omega2 / (k * k) - 1.0) <= tol))
     if not ok[0]:
         return None, "unresolved_start"
     bad = np.flatnonzero(~ok)
@@ -43,7 +42,7 @@ def start(dp, pol: str, k: float, geometry: Geometry,
 
 
 def initial_state(dp, pol: str, k: float, tau0: float, geometry: Geometry):
-    """normalized state at tau0"""
+    """WKB vacuum from omega2(tau0)"""
     custom = getattr(dp, "vacuum_state", None)
     if callable(custom):
         return custom(pol, k, tau0, geometry)
@@ -60,7 +59,7 @@ def initial_state(dp, pol: str, k: float, tau0: float, geometry: Geometry):
 
 
 def find_out(dp, pol: str, k: float, geometry: Geometry, tau0: float, opts: dict | None = None):
-    """earliest tau >= tau0 that stays adiabatic after"""
+    """earliest tau_1 >= tau0 that stays adiabatic"""
     num = numerics(opts)
     custom = getattr(dp, "adiabatic_out", None)
     if callable(custom):

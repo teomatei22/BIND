@@ -1,4 +1,4 @@
-"""Tabulated FLRW H(tau) -> Geometry"""
+"""Tabulated H(tau) -> Geometry"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -31,8 +31,7 @@ class ExpansionBackground:
         return self.tau_exit is not None
 
 
-def from_table(spec: ExpansionSpec, opts: dict | None = None
-               ) -> tuple[Geometry, ExpansionBackground]:
+def from_table(spec: ExpansionSpec, opts: dict | None = None) -> tuple[Geometry, ExpansionBackground]:
     """build Geometry from H(tau)"""
     numerics(opts)
     tau_in = np.asarray(spec.tau, dtype=float)

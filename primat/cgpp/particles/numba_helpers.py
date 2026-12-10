@@ -1,9 +1,8 @@
-"""Independent interpolation and grid helpers for mode solvers"""
+"""Interpolation and DP5 step for Numba mode solvers"""
 from __future__ import annotations
 
 import numpy as np
 from numba import njit
-from scipy.integrate import solve_ivp
 
 
 @njit(cache=True)
@@ -40,25 +39,6 @@ def _pack_grids(grids):
         tau_s[i, :len(grid)] = grid
         tau_s[i, len(grid):] = grid[-1]
     return tau_s, n_nodes
-
-
-def _evolve_ivp(pols, ks, y0, tau_s, n_nodes, rtol, atol, rhs):
-    """SciPy comparison path; rhs(pol, k) supplies the particle equation."""
-    n = len(pols)
-    y_s = np.empty((n, np.asarray(y0).shape[1], tau_s.shape[1]), dtype=np.float64)
-    ok = np.zeros(n, dtype=np.int64)
-    for i in range(n):
-        grid = np.ascontiguousarray(tau_s[i, :n_nodes[i]], dtype=np.float64)
-        sol = solve_ivp(rhs(int(pols[i]), float(ks[i])),
-                        (float(grid[0]), float(grid[-1])), np.asarray(y0[i], float),
-                        t_eval=grid, method="RK45", rtol=float(rtol), atol=float(atol))
-        if not sol.success or sol.y.shape[1] != len(grid):
-            continue
-        y_s[i, :, :len(grid)] = sol.y
-        if len(grid) < tau_s.shape[1]:
-            y_s[i, :, len(grid):] = sol.y[:, -1:]
-        ok[i] = 1
-    return y_s, ok
 
 
 # DP5(4) step, rhs(t, y, params, out) is Numba compiled

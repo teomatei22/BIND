@@ -1,7 +1,6 @@
 """Mode evolution -> Spectra"""
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -10,7 +9,7 @@ from ..geo import Error, Geometry, digest, log, trapz
 from ..config import numerics
 from . import initial as ini
 from .dark_photon import POLS, particle
-from .numba_helpers import _pack_grids, _evolve_ivp
+from .numba_helpers import _pack_grids
 
 
 def bogoliubov(U: complex, P: complex,
@@ -33,28 +32,19 @@ class ModeResult:
     alpha: complex = complex("nan")
     beta: complex = complex("nan")
     tau_start: float = float("nan")
-    tau_out: float = float("nan")
+    tau1: float = float("nan")
     tau_freeze: float = float("nan")
     wronskian_res: float = float("nan")
     output_nodes: int = 0
 
 
-def evolve_modes(geometry, part, pols, ks, y0, *, grids, rtol=1e-10, atol=1e-13, solver="auto"):
-    """solver = numba(=auto) or scipy"""
+def evolve_modes(geometry, part, pols, ks, y0, *, grids, rtol=1e-10, atol=1e-13):
     dp = particle(part)
     tau_s, n_nodes = _pack_grids(grids)
     pols = np.asarray(pols, dtype=np.int64)
     ks = np.asarray(ks, dtype=np.float64)
     y0 = np.asarray(y0, dtype=np.float64)
-    compiled = getattr(dp, "integrate_compiled", None)
-    if solver != "scipy" and callable(compiled):
-        y_s, ok = compiled(geometry, pols, ks, y0, tau_s, n_nodes, rtol, atol)
-    elif solver == "numba":
-        raise Error("particle has no compiled mode integrator")
-    else:
-        y_s, ok = _evolve_ivp(
-            pols, ks, y0, tau_s, n_nodes, rtol, atol,
-            rhs=lambda ip, k: dp.rhs(POLS[ip], k, geometry))
+    y_s, ok = dp.integrate(geometry, pols, ks, y0, tau_s, n_nodes, rtol, atol)
     return tau_s, y_s, ok
 
 
@@ -71,13 +61,13 @@ def _solve_jobs(dp, geometry, num, jobs, out, *, retry_unstable=False):
         pol, k = job["pol"], job["k"]
         if not ok[i]:
             result = ModeResult(pol, k, "integration_failed",
-                                tau_start=job["tau0"], tau_out=job["tau_out"])
+                                tau_start=job["tau0"], tau1=job["tau1"])
         else:
             n = len(job["grid"])
             times = tau_s[i, :n]
-            selected = times + 1e-12 >= job["tau_out"]
+            selected = times + 1e-12 >= job["tau1"]
             result = conclude(pol, k, dp, geometry, num, times[selected],
-                              y_s[i, :, :n][:, selected], job["tau0"], job["tau_out"])
+                              y_s[i, :, :n][:, selected], job["tau0"], job["tau1"])
             result.output_nodes = n
             if (retry_unstable and result.status == "out_not_stable"
                     and job["tend"] < geometry.tau_final - 1e-12):
@@ -90,28 +80,28 @@ def _solve_jobs(dp, geometry, num, jobs, out, *, retry_unstable=False):
 def integrate(dp, geometry, num, items):
     out = {key: {} for key, _ in items}
     jobs = []
-    nplat = max(2, int(num["plateau_samples"]))
+    nplat = int(num["plateau_samples"])
     for key, kk in items:
         for ip, pol in enumerate(POLS):
             tau0, st = ini.start(dp, pol, kk, geometry, num)
             if tau0 is None:
                 out[key][pol] = ModeResult(pol, kk, st)
                 continue
-            tau_out, ost = ini.find_out(dp, pol, kk, geometry, tau0, num)
-            if tau_out is None:
+            tau1, ost = ini.find_out(dp, pol, kk, geometry, tau0, num)
+            if tau1 is None:
                 out[key][pol] = ModeResult(pol, kk, ost, tau_start=tau0)
                 continue
-            after = geometry.tau[geometry.tau + 1e-12 >= float(tau_out)]
+            after = geometry.tau[geometry.tau + 1e-12 >= float(tau1)]
             if after.size < nplat:
                 out[key][pol] = ModeResult(
-                    pol, kk, "short_plateau", tau_start=tau0, tau_out=tau_out)
+                    pol, kk, "short_plateau", tau_start=tau0, tau1=tau1)
                 continue
             # try early plateau, extend to tau_final if unstable
             tend = float(after[min(2 * nplat, after.size) - 1])
             grid = geometry.tau[(geometry.tau >= tau0) & (geometry.tau <= tend)]
             jobs.append(dict(
                 key=key, pol=pol, ip=ip, k=float(kk), tau0=float(tau0),
-                tau_out=float(tau_out), grid=grid, tend=tend,
+                tau1=float(tau1), grid=grid, tend=tend,
                 y0=ini.initial_state(dp, pol, float(kk), float(tau0), geometry)))
     retry = _solve_jobs(dp, geometry, num, jobs, out, retry_unstable=True)
     _solve_jobs(dp, geometry, num, retry, out)
@@ -119,26 +109,24 @@ def integrate(dp, geometry, num, items):
 
 
 def mode(pol: str, k: float, geometry: Geometry, part, opts: dict | None = None) -> ModeResult:
-    if pol not in POLS:
-        raise Error(f"unknown polarization {pol!r}")
     dp = particle(part)
     num = numerics(opts)
     return integrate(dp, geometry, num, [(0, float(k))])[0][pol]
 
 
-def conclude(pol, k, dp, geometry, num, tau, y, tau0, tau_out):
+def conclude(pol, k, dp, geometry, num, tau, y, tau0, tau1):
     """occupation from resolved plateau"""
     tau = np.asarray(tau, float)
     y = np.asarray(y, float)
-    nplat = max(2, int(num["plateau_samples"]))
+    nplat = int(num["plateau_samples"])
     if tau.size < nplat or float(tau[-1]) <= float(tau0):
-        return ModeResult(pol, k, "short_plateau", tau_start=tau0, tau_out=tau_out)
+        return ModeResult(pol, k, "short_plateau", tau_start=tau0, tau1=tau1)
     U = y[0] + 1j * y[1]
     P = y[2] + 1j * y[3]
     H, eps, eps_tau = geometry.eval(tau)
     omega2, omega2_tau = dp.omega2(pol, k, tau, H, eps, eps_tau)
     if np.any(omega2 <= 0) or not np.all(np.isfinite(omega2)):
-        return ModeResult(pol, k, "invalid_out_freq", tau_start=tau0, tau_out=tau_out)
+        return ModeResult(pol, k, "invalid_out_freq", tau_start=tau0, tau1=tau1)
     omega = np.sqrt(omega2)
     omega_prime = np.exp(tau) * H * omega2_tau / (2 * omega)
     alpha, beta = bogoliubov(U, P, k, omega, omega_prime)
@@ -165,7 +153,7 @@ def conclude(pol, k, dp, geometry, num, tau, y, tau0, tau_out):
         return ModeResult(
             pol, k, "out_not_stable", f=float(f_lambda[-1]),
             alpha=complex(alpha[-1]), beta=complex(beta[-1]),
-            tau_start=tau0, tau_out=tau_out, tau_freeze=float(tau[-1]),
+            tau_start=tau0, tau1=tau1, tau_freeze=float(tau[-1]),
             wronskian_res=wr)
 
     i0 = i_end - nplat + 1
@@ -173,13 +161,12 @@ def conclude(pol, k, dp, geometry, num, tau, y, tau0, tau_out):
     wr = float(np.max(wr_can[sl]))
     wr_rel = float(np.max(wr_can[sl] / scale[sl]))
     f = float(f_lambda[i_end])
-    # A beta smaller than the mode solver's relative error is unresolved.
-    # Keep alpha and beta for diagnostics, but omit its numerical occupation.
+    # beta smaller than mode solver relative error is unresolved
     if f <= float(num["mode_rtol"]) ** 2:
         f = 0.0
     result = ModeResult(
         pol, k, "ok", f=f, alpha=complex(alpha[i_end]), beta=complex(beta[i_end]),
-        tau_start=tau0, tau_out=tau_out, tau_freeze=float(tau[i_end]),
+        tau_start=tau0, tau1=tau1, tau_freeze=float(tau[i_end]),
         wronskian_res=wr)
     if wr_rel > 1e-6:
         result.status = "wronskian_violation"
@@ -210,7 +197,7 @@ def assemble(k, results: dict, mass: float) -> Spectra:
 
     diag = {}
     for pol in POLS:
-        for attr in ("tau_start", "tau_out", "tau_freeze", "wronskian_res", "output_nodes"):
+        for attr in ("tau_start", "tau1", "tau_freeze", "wronskian_res", "output_nodes"):
             diag[f"{attr}_{pol}"] = arr(pol, attr, int if attr == "output_nodes" else float)
         diag[f"status_{pol}"] = arr(pol, "status", str)
     return Spectra(
@@ -247,7 +234,7 @@ def spectrum(geometry: Geometry, part, opts: dict | None = None, *, cache: dict 
 
 
 def tails_check(spectra: Spectra) -> dict:
-    """IR/UV for each polarization's number and first two momentum moments."""
+    """IR/UV for each polarization's number and first two momentum moments"""
     k = spectra.k
     lnk = np.log(k)  # dlnk for k^3, k^4, k^5 moments
     out = {}
@@ -260,6 +247,9 @@ def tails_check(spectra: Spectra) -> dict:
             tc = dict(total=total, ir_missing=np.inf, uv_missing=np.inf,
                       ir_slope=0.0, uv_slope=0.0, resolution=np.inf, uv_noise=False)
             out[f"{pol}_{name}"] = tc
+            if not np.any(y):
+                tc.update(ir_missing=0.0, uv_missing=0.0, resolution=0.0)
+                continue
             if total <= 0:
                 continue
             tc["resolution"] = abs(float(np.trapezoid(y, lnk)) - total) / total
@@ -272,35 +262,27 @@ def tails_check(spectra: Spectra) -> dict:
                 x, yy = lnk[idx], y[idx]
                 slope = float(np.polyfit(x, np.log(yy), 1)[0])
                 tc[f"{side}_slope"] = slope
-                decays = slope > 0 if side == "ir" else slope < 0
-                if not decays:
-                    if side == "uv":
-                        tc["uv_noise"] = True
-                    continue
                 if side == "uv" and idx[-1] < len(y) - 2:
-                    # successive occupations below mode precision
+                    # occupations below precision
                     tc["uv_missing"] = 0.0
                     continue
                 edge = yy[0] if side == "ir" else yy[-1]
                 tc[f"{side}_missing"] = 0.0 if edge <= 0 else float(edge / abs(slope) / total)
     return out
 
-def k_needs(spectra: Spectra, tol: float) -> tuple[float, float, bool]:
-    """e-folds to add at IR / UV for grid"""
-    need = dict(ir=0.0, uv=0.0)
-    refine = False
-    for tc in tails_check(spectra).values():
-        refine |= tc["resolution"] > tol
-        for s in need:
-            miss, sl = tc[f"{s}_missing"], abs(tc[f"{s}_slope"])
-            if miss > tol:
-                d = math.log(miss / tol) / sl if np.isfinite(miss) and sl > 0 else 1.0
-                need[s] = max(need[s], d)
-    return need["ir"], need["uv"], refine and not any(need.values())
+def k_needs(spectra: Spectra, tol: float) -> tuple[bool, bool, bool]:
+    """decides which edges need more ln k interval"""
+    tails = tails_check(spectra).values()
+    need_ir = need_uv = refine = False
+    for tail in tails:
+        need_ir |= tail["ir_missing"] > tol
+        need_uv |= tail["uv_missing"] > tol
+        refine |= tail["resolution"] > tol
+    return need_ir, need_uv, refine and not (need_ir or need_uv)
 
 
 def moment_totals(spectra: Spectra) -> dict:
-    """integrate k^3, k^4, k^5 for 2f_T+f_L resolved modes only"""
+    """integrate k^3, k^4, k^5 for 2f_T+f_L resolved modes"""
     lnk = np.log(spectra.k)
     ok = np.ones(len(spectra.k), dtype=bool)
     for pol in POLS:

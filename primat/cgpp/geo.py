@@ -21,7 +21,7 @@ class Error(RuntimeError):
     pass
 
 
-def digest(*objs):
+def digest(*objs): # hash the input objects
     h = hashlib.sha256()
     for o in objs:
         if isinstance(o, np.ndarray):
@@ -34,9 +34,6 @@ def digest(*objs):
 def trapz(y, tau, axis=-1):
     return simpson(y, x=tau, axis=axis)
 
-# TODO: geometry interface for modified gravity, cgpp will instantiate a subclass warm or cold
-# TODO: warm and cold are needed in CGPP, in midifierd gravity it will be a different class
-# TODO: gravity/modified_gr..., cgpp instantiates through geo the GR geometry and the warm or cold background
 
 class Geometry:
 
@@ -93,7 +90,7 @@ class Geometry:
         return out
 
     def N_exit(self, k: float) -> float | None:
-        """N=-tau at horizon exit k=aH"""
+        """N=-tau at horizon exit k=aH for modes"""
         k = float(k)
         if self.tau_exit is None:
             return None
@@ -108,7 +105,7 @@ class Geometry:
                 return float(-(tau[i] + w * (tau[i + 1] - tau[i])))
         return None
 
-    def H_eps(self, tau: float):
+    def H_eps(self, tau: float): 
         tau = float(tau)
         return math.exp(float(self._s(tau))), float(-self._d1(tau))
 
